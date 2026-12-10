@@ -3,7 +3,7 @@
       let moduleMap = {
 "./Config":()=>{
       dynamicLoadingCss(["style-P0DMxapR.css"], false, './Config');
-      return __federation_import('./__federation_expose_Config-B-bXzNff.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},
+      return __federation_import('./__federation_expose_Config-v0654.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},
 "./Page":()=>{
       dynamicLoadingCss(["style-P0DMxapR.css"], false, './Page');
       return __federation_import('./__federation_expose_Page-v0648.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},};
