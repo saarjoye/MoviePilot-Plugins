@@ -122,6 +122,7 @@ const defaults = {
   enable_douban_fallback: true,
   manual_subscribe_titles: '',
   auto_subscribe_max_per_run: 20,
+  post_launch_subscribe_days: 3,
   auto_subscribe_rules: '[]',
 };
 
@@ -755,6 +756,17 @@ return (_ctx, _cache) => {
             min: "1"
           }, null, 8, ["onUpdate:modelValue"]), [
             [_vModelText, config.auto_subscribe_max_per_run]
+          ])
+        ]),
+        _createElementVNode("label", { class: "form-field" }, [
+          _createElementVNode("span", null, "上线后补订阅天数（0=关闭）"),
+          _withDirectives(_createElementVNode("input", {
+            "onUpdate:modelValue": $event => ((config.post_launch_subscribe_days) = $event),
+            type: "number",
+            min: "0",
+            max: "30"
+          }, null, 8, ["onUpdate:modelValue"]), [
+            [_vModelText, config.post_launch_subscribe_days]
           ])
         ]),
         _createElementVNode("label", { class: "form-field field-span-2" }, [

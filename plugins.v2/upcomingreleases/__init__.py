@@ -88,6 +88,9 @@ DEFAULT_RULE_TIME_RANGE = "7days"
 DEFAULT_RULE_DAYS = 7
 MIN_CUSTOM_DAYS = 1
 MAX_CUSTOM_DAYS = 90
+# 上线后补订阅窗口：刚上线 N 天内的条目仍参与自动订阅（不进页面待播列表）。
+DEFAULT_POST_LAUNCH_DAYS = 3
+MAX_POST_LAUNCH_DAYS = 30
 PLATFORM_ALIAS_MAP = {
     "all": "all",
     "全部": "all",
@@ -637,7 +640,7 @@ class UpcomingReleases(_PluginBase):
     plugin_name = "待播影视日历"
     plugin_desc = "聚合爱奇艺、腾讯视频、优酷、芒果TV、Netflix 的即将上映内容，支持探索页筛选、推荐页扩展和定时推送。"
     plugin_icon = "TrendingShow.jpg"
-    plugin_version = "0.6.52"
+    plugin_version = "0.6.53"
     plugin_release_date = "2026-11-16"
     plugin_author = "wYw"
     author_url = "https://github.com/saarjoye/MoviePilot-Plugins"
@@ -671,6 +674,7 @@ class UpcomingReleases(_PluginBase):
         "push_limit": 8,
         "default_time_range": DEFAULT_RULE_TIME_RANGE,
         "default_days": DEFAULT_RULE_DAYS,
+        "post_launch_subscribe_days": DEFAULT_POST_LAUNCH_DAYS,
         "auto_subscribe_enabled": False,
         "auto_subscribe_notify": True,
         "manual_subscribe_titles": "",
@@ -695,6 +699,13 @@ class UpcomingReleases(_PluginBase):
         )
         self._config["default_days"] = self._normalize_custom_days(
             self._config.get("default_days"), DEFAULT_RULE_DAYS
+        )
+        self._config["post_launch_subscribe_days"] = max(
+            0,
+            min(
+                MAX_POST_LAUNCH_DAYS,
+                safe_int(self._config.get("post_launch_subscribe_days"), DEFAULT_POST_LAUNCH_DAYS),
+            ),
         )
         self._config["netflix_regions"] = ",".join(
             self._normalize_netflix_regions(self._config.get("netflix_regions"))
@@ -1286,7 +1297,8 @@ class UpcomingReleases(_PluginBase):
         offset: int = 0,
         username: Optional[str] = None,
     ) -> Dict[str, Any]:
-        items = self._sanitize_items(items)
+        # 已上线补订阅窗口里的条目只用于自动订阅，不进入页面待播列表。
+        items = [item for item in self._sanitize_items(items) if not item.get("post_launch")]
         limit = max(1, min(60, safe_int(limit, 24)))
         offset = max(0, safe_int(offset, 0))
         merged_items = self._merge_browser_items(items)
@@ -3327,6 +3339,9 @@ class UpcomingReleases(_PluginBase):
         result = []
         seen: Dict[Tuple[Any, ...], Dict[str, Any]] = {}
         today = datetime.now().date()
+        grace_days = self._post_launch_days()
+        grace_cutoff = today - timedelta(days=grace_days)
+        today_text = today.strftime("%Y-%m-%d")
         for item in items:
             if not item or not item.get("title"):
                 continue
@@ -3335,8 +3350,10 @@ class UpcomingReleases(_PluginBase):
             if release_date:
                 try:
                     release_dt = datetime.strptime(release_date, "%Y-%m-%d").date()
-                    if release_dt < today:
+                    if release_dt < grace_cutoff:
                         continue
+                    # 刚上线的条目保留下来参与自动订阅，但不进入页面待播列表。
+                    item["post_launch"] = release_date < today_text
                 except ValueError:
                     pass
             if item.get("platform") == "netflix" and item.get("media_id"):
@@ -3377,6 +3394,9 @@ class UpcomingReleases(_PluginBase):
         filtered = []
         resolved_production_region = production_region if production_region is not None else region
         for item in items:
+            if item.get("post_launch"):
+                # 上线补订阅窗口内的条目只参与自动订阅，不进入探索/推荐列表。
+                continue
             if platform not in {None, "", "all"} and item.get("platform") != platform:
                 continue
             if mtype not in {None, "", "all"} and item.get("type_key") != mtype:
@@ -3395,7 +3415,13 @@ class UpcomingReleases(_PluginBase):
                 continue
             filtered.append(item)
         return filtered
-    def _match_time_filter(self, item: Dict[str, Any], time_range: str, days: Optional[int] = None) -> bool:
+    def _match_time_filter(
+        self,
+        item: Dict[str, Any],
+        time_range: str,
+        days: Optional[int] = None,
+        allow_post_launch: bool = False,
+    ) -> bool:
         if time_range == "all":
             return True
         if time_range == "pending":
@@ -3408,6 +3434,9 @@ class UpcomingReleases(_PluginBase):
         except ValueError:
             return False
         delta = (release_dt - datetime.now().date()).days
+        if allow_post_launch and delta < 0 and item.get("post_launch"):
+            # 上线后补订阅窗口：刚上线 N 天内的条目仍可参与订阅匹配。
+            return abs(delta) <= self._post_launch_days()
         if time_range == "today":
             return delta == 0
         if time_range == "tomorrow":
@@ -4688,6 +4717,10 @@ class UpcomingReleases(_PluginBase):
             (self._config or {}).get("default_days"), DEFAULT_RULE_DAYS
         )
 
+    def _post_launch_days(self) -> int:
+        value = (self._config or {}).get("post_launch_subscribe_days", DEFAULT_POST_LAUNCH_DAYS)
+        return max(0, min(MAX_POST_LAUNCH_DAYS, safe_int(value, DEFAULT_POST_LAUNCH_DAYS)))
+
     def _config_default_time_range(self) -> str:
         configured = self._normalize_default_time_range((self._config or {}).get("default_time_range"))
         return configured or DEFAULT_RULE_TIME_RANGE
@@ -4757,7 +4790,9 @@ class UpcomingReleases(_PluginBase):
         time_range, window_days = self._resolve_rule_time_range(rule)
         if time_range:
             if item.get("release_date"):
-                if not self._match_time_filter(item, time_range, window_days):
+                if not self._match_time_filter(
+                    item, time_range, window_days, allow_post_launch=True
+                ):
                     return False, "time_filtered"
             elif time_range != "pending" and not rule.get("include_pending"):
                 return False, "time_filtered"
