@@ -183,6 +183,16 @@ IQIYI_TYPE_MAP = {
     "35": "short",
     "37": "anime",
 }
+# 爱奇艺「待播」列表接口：mode=12 为未定档待播（无上线日期），覆盖独播剧/季播综艺等新片速递页不收录的内容。
+IQIYI_UPCOMING_URL = "https://pcw-api.iqiyi.com/search/recommend/list"
+IQIYI_UPCOMING_CHANNELS = {
+    "2": "tv",
+    "3": "documentary",
+    "4": "anime",
+    "6": "variety",
+    "15": "kids",
+}
+IQIYI_UPCOMING_PAGES = 2
 YOUKU_SECTION_MAP = {
     "剧集": "tv",
     "电影": "movie",
@@ -414,6 +424,7 @@ REGION_ALIAS_MAP = {
     "中国": {"CN"},
     "中国大陆": {"CN"},
     "国产": {"CN"},
+    "内地": {"CN"},
     "华语": {"CN", "HK", "TW"},
     "HK": {"HK"},
     "香港": {"HK"},
@@ -626,7 +637,7 @@ class UpcomingReleases(_PluginBase):
     plugin_name = "待播影视日历"
     plugin_desc = "聚合爱奇艺、腾讯视频、优酷、芒果TV、Netflix 的即将上映内容，支持探索页筛选、推荐页扩展和定时推送。"
     plugin_icon = "TrendingShow.jpg"
-    plugin_version = "0.6.51"
+    plugin_version = "0.6.52"
     plugin_release_date = "2026-11-16"
     plugin_author = "wYw"
     author_url = "https://github.com/saarjoye/MoviePilot-Plugins"
@@ -3583,7 +3594,75 @@ class UpcomingReleases(_PluginBase):
                     )
                 )
             cursor = payload.find("{", cursor + len(obj_text))
-        logger.info(f"[UpcomingReleases] iqiyi fetched {len(items)} items")
+        logger.info(f"[UpcomingReleases] iqiyi new-online fetched {len(items)} items")
+        seen_titles = {self._normalize_compare_text(item.get("title")) for item in items}
+        upcoming_items = self._fetch_iqiyi_upcoming()
+        merged = 0
+        for item in upcoming_items:
+            key = self._normalize_compare_text(item.get("title"))
+            if key and key in seen_titles:
+                continue
+            if key:
+                seen_titles.add(key)
+            items.append(item)
+            merged += 1
+        logger.info(f"[UpcomingReleases] iqiyi upcoming merged {merged} items (total {len(items)})")
+        return items
+
+    def _fetch_iqiyi_upcoming(self) -> List[Dict[str, Any]]:
+        """爱奇艺待播列表（mode=12）：未定档的独播剧/动漫/综艺/纪录片/儿童内容。"""
+        today = datetime.now().date()
+        items: List[Dict[str, Any]] = []
+        seen_albums = set()
+        for channel_id, channel_type in IQIYI_UPCOMING_CHANNELS.items():
+            for page in range(1, IQIYI_UPCOMING_PAGES + 1):
+                payload = self._request_json(
+                    f"{IQIYI_UPCOMING_URL}?channel_id={channel_id}&data_type=1&mode=12"
+                    f"&page_id={page}&ret_num=30",
+                    headers={"Referer": "https://www.iqiyi.com/"},
+                    log_context=f"iqiyi upcoming channel={channel_id} page={page}",
+                )
+                entries = ((payload or {}).get("data") or {}).get("list") or []
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    album_id = str(entry.get("albumId") or "").strip()
+                    title = self._clean_text(entry.get("name") or entry.get("title"))
+                    if not album_id or not title or album_id in seen_albums:
+                        continue
+                    period = self._clean_text(entry.get("period"))
+                    if period and period < today.strftime("%Y-%m-%d"):
+                        continue
+                    seen_albums.add(album_id)
+                    playback_url = self._clean_text(entry.get("playUrl"))
+                    poster = normalize_url(
+                        self._clean_text(entry.get("imageUrl") or entry.get("image_url"))
+                    )
+                    categories = [self._clean_text(value) for value in entry.get("categories") or []]
+                    categories = [value for value in categories if value]
+                    story = self._clean_text(entry.get("description"))
+                    item = self._build_item(
+                        platform="iqiyi",
+                        raw_id=album_id,
+                        title=title,
+                        type_key=channel_type,
+                        release_date=period if period and period >= today.strftime("%Y-%m-%d") else None,
+                        release_text=period or "敬请期待",
+                        poster=poster,
+                        detail_link=playback_url,
+                        story=story[:300],
+                        year=period[:4] if period else "",
+                        region_codes=self._extract_text_region_codes(" ".join(categories)),
+                        type_source="source",
+                    )
+                    genre_candidates = [
+                        value for value in categories
+                        if not self._extract_text_region_codes(value)
+                        and value not in {"普通话", "粤语", "国语", "英语", "日语", "韩语", "方言"}
+                    ]
+                    item["genre_names"] = sorted(self._normalize_genre_values(genre_candidates))
+                    items.append(item)
+        logger.info(f"[UpcomingReleases] iqiyi upcoming fetched {len(items)} items")
         return items
     def _extract_iqiyi_type_key(self, obj_text: str) -> str:
         for pattern in [
