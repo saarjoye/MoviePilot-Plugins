@@ -943,22 +943,41 @@ return (_ctx, _cache) => {
         _createElementVNode("div", { class: "panel-title" }, "按标题补订阅"),
         _createElementVNode("p", { class: "panel-subtitle" }, "平台未挂“即将上线”、插件抓不到的已上线内容（如独播剧/季播综艺），可在这里补订阅：用豆瓣解析媒体编号，已订阅会自动跳过。")
       ]),
-      _createElementVNode("div", _hoisted_5, [
-        _createElementVNode("label", { class: "form-field field-span-2" }, [
+      _createElementVNode("div", {
+        style: { display: "flex", flexDirection: "column", gap: "10px", marginTop: "12px" }
+      }, [
+        _createElementVNode("label", { class: "form-field", style: { width: "100%" } }, [
           _createElementVNode("span", null, "标题清单（每行一个）"),
           _withDirectives(_createElementVNode("textarea", {
             "onUpdate:modelValue": $event => ((config.manual_subscribe_titles) = $event),
             rows: "4",
-            placeholder: "云初令\n奔跑吧·大湾区篇"
+            placeholder: "云初令\n奔跑吧·大湾区篇",
+            style: {
+              width: "100%",
+              minHeight: "104px",
+              padding: "12px 14px",
+              border: "1px solid #cbd5e1",
+              borderRadius: "16px",
+              fontSize: "14px",
+              lineHeight: "1.6",
+              color: "#102542",
+              background: "#fff",
+              boxSizing: "border-box",
+              resize: "vertical",
+              fontFamily: "inherit"
+            }
           }, null, 8, ["onUpdate:modelValue"]), [
             [_vModelText, config.manual_subscribe_titles]
           ])
         ]),
-        _createElementVNode("button", {
-          type: "button",
-          class: "primary-button",
-          onClick: subscribeByTitles
-        }, "按标题补订阅")
+        _createElementVNode("div", { style: { display: "flex", justifyContent: "flex-end" } }, [
+          _createElementVNode("button", {
+            type: "button",
+            class: "primary-button",
+            style: { width: "auto", padding: "10px 22px" },
+            onClick: subscribeByTitles
+          }, "按标题补订阅")
+        ])
       ])
     ]),
     _createElementVNode("section", _hoisted_21, [
