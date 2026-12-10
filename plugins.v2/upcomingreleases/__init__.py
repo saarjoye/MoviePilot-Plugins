@@ -626,7 +626,7 @@ class UpcomingReleases(_PluginBase):
     plugin_name = "待播影视日历"
     plugin_desc = "聚合爱奇艺、腾讯视频、优酷、芒果TV、Netflix 的即将上映内容，支持探索页筛选、推荐页扩展和定时推送。"
     plugin_icon = "TrendingShow.jpg"
-    plugin_version = "0.6.50"
+    plugin_version = "0.6.51"
     plugin_release_date = "2026-11-16"
     plugin_author = "wYw"
     author_url = "https://github.com/saarjoye/MoviePilot-Plugins"
@@ -662,6 +662,7 @@ class UpcomingReleases(_PluginBase):
         "default_days": DEFAULT_RULE_DAYS,
         "auto_subscribe_enabled": False,
         "auto_subscribe_notify": True,
+        "manual_subscribe_titles": "",
         "auto_subscribe_rules": AUTO_SUBSCRIBE_RULES_SAMPLE,
     }
     def init_plugin(self, config: dict = None):
@@ -695,6 +696,10 @@ class UpcomingReleases(_PluginBase):
         self._config["tmdb_api_key"] = self._clean_text(self._config.get("tmdb_api_key"))
         self._config["tmdb_language"] = self._normalize_tmdb_language(self._config.get("tmdb_language"))
         self._config["tmdb_regions"] = ",".join(self._normalize_tmdb_regions(self._config.get("tmdb_regions")))
+        raw_titles = self._config.get("manual_subscribe_titles")
+        if isinstance(raw_titles, (list, tuple, set)):
+            raw_titles = "\n".join(str(item) for item in raw_titles)
+        self._config["manual_subscribe_titles"] = str(raw_titles or "").strip()
         if not str(self._config.get("push_cron") or "").strip():
             self._config["push_cron"] = self._default_config["push_cron"]
         rules = self._config.get("auto_subscribe_rules")
@@ -790,6 +795,14 @@ class UpcomingReleases(_PluginBase):
                 "methods": ["GET"],
                 "summary": "立即执行自动订阅规则",
                 "description": "手动执行一次当前自动订阅规则，便于测试规则是否生效。",
+                "auth": "bear",
+            },
+            {
+                "path": "/subscribe_by_titles",
+                "endpoint": self.subscribe_by_titles,
+                "methods": ["GET"],
+                "summary": "按标题补订阅",
+                "description": "对配置里的标题清单用豆瓣解析并补充订阅，覆盖平台未挂预约页、插件抓不到的已上线内容。",
                 "auth": "bear",
             }
         ]
@@ -2684,6 +2697,114 @@ class UpcomingReleases(_PluginBase):
         except Exception as err:
             logger.error(f"[UpcomingReleases] 手动执行自动订阅失败: {err}")
             return {"success": False, "message": f"执行失败：{err}"}
+
+    def _manual_subscribe_titles(self) -> List[str]:
+        raw_value = (self._config or {}).get("manual_subscribe_titles")
+        if isinstance(raw_value, (list, tuple, set)):
+            items = list(raw_value)
+        else:
+            items = re.split(r"[\n,，;；]+", str(raw_value or ""))
+        titles: List[str] = []
+        for item in items:
+            title = self._clean_text(item)
+            if title and title not in titles:
+                titles.append(title)
+        return titles
+
+    def _subscribe_title(self, title: str, username: Optional[str] = None) -> Dict[str, Any]:
+        """按标题补订阅：豆瓣解析出 douban_id 后走订阅链，已订阅则跳过。"""
+        title = self._clean_text(title)
+        if not title:
+            return {"title": title, "status": "failed", "message": "标题为空"}
+        lookup = self._douban_lookup({"title": title, "type_key": "", "year": ""})
+        if not lookup:
+            return {"title": title, "status": "not_found", "message": "豆瓣未找到同名影视"}
+        douban_id = str(lookup.get("douban_id") or "")
+        resolved_title = lookup.get("title") or title
+        existing = self._get_subscribe_by_identity("douban", douban_id) if douban_id else None
+        if existing:
+            return {
+                "title": resolved_title,
+                "status": "existing",
+                "douban_id": douban_id,
+                "message": "已存在订阅",
+            }
+        type_key = lookup.get("type_key") or "tv"
+        media_type = self._type_key_to_media_type(type_key) or MediaType.TV
+        try:
+            sid, message = SubscribeChain().add(
+                title=resolved_title,
+                year=lookup.get("year") or "",
+                mtype=media_type,
+                media_source="douban",
+                media_id=douban_id,
+                season=None,
+                exist_ok=True,
+                username=username,
+            )
+        except Exception as err:
+            logger.error(f"[UpcomingReleases] 按标题补订阅失败: {title} - {err}")
+            return {"title": resolved_title, "status": "failed", "douban_id": douban_id, "message": str(err)}
+        if not sid:
+            return {
+                "title": resolved_title,
+                "status": "failed",
+                "douban_id": douban_id,
+                "message": message or "订阅创建失败",
+            }
+        status = "existing" if self._is_exists_message(message) else "added"
+        logger.info(
+            f"[UpcomingReleases] 按标题补订阅: title={resolved_title} douban_id={douban_id} status={status} sid={sid}"
+        )
+        return {
+            "title": resolved_title,
+            "status": status,
+            "douban_id": douban_id,
+            "sid": sid,
+            "message": message or "",
+        }
+
+    def subscribe_by_titles(self) -> Dict[str, Any]:
+        if not self.get_state():
+            return {"success": False, "message": "插件未启用", "results": []}
+        titles = self._manual_subscribe_titles()
+        if not titles:
+            return {"success": False, "message": "未配置补订阅标题（配置页「按标题补订阅」）", "results": []}
+        if not self._douban_fallback_enabled():
+            return {
+                "success": False,
+                "message": "豆瓣兜底识别已关闭，按标题补订阅需要它，请先在配置页开启",
+                "results": [],
+            }
+        username = self._get_default_subscribe_username()
+        results = []
+        for title in titles:
+            try:
+                results.append(self._subscribe_title(title, username))
+            except Exception as err:
+                logger.error(f"[UpcomingReleases] 按标题补订阅异常: {title} - {err}")
+                results.append({"title": title, "status": "failed", "message": str(err)})
+        added = [r for r in results if r.get("status") == "added"]
+        existing = [r for r in results if r.get("status") == "existing"]
+        missing = [r for r in results if r.get("status") == "not_found"]
+        failed = [r for r in results if r.get("status") == "failed"]
+        message = (
+            f"补订阅完成：新增 {len(added)} 条，已存在 {len(existing)} 条，"
+            f"未找到 {len(missing)} 条，失败 {len(failed)} 条。"
+        )
+        self._set_page_feedback("success" if added else "info", message)
+        return {
+            "success": bool(added or existing),
+            "message": message,
+            "results": results,
+            "summary": {
+                "added": [r.get("title") for r in added],
+                "existing": [r.get("title") for r in existing],
+                "not_found": [r.get("title") for r in missing],
+                "failed": [f"{r.get('title')}: {r.get('message')}" for r in failed],
+            },
+        }
+
     def _post_auto_subscribe_summary(self, summary: Dict[str, List[str]], manual: bool = False):
         added = summary.get("added") or []
         existing = summary.get("existing") or []
@@ -4224,15 +4345,32 @@ class UpcomingReleases(_PluginBase):
                 or item_year
             )
             display_title = self._clean_text(subject.get("title")) or self._clean_text(matched.get("title"))
+            # 豆瓣标题常带不可见标记（\u200e）与“(年份)”后缀，订阅前清理干净。
+            display_title = self._clean_douban_title(display_title) or title
+            # 豆瓣 suggest 的 type 经常把剧集标成 movie，以 abstract 的 is_tv/subtype 为准。
+            subject_is_tv = subject.get("is_tv")
+            if isinstance(subject_is_tv, bool):
+                resolved_type = "tv" if subject_is_tv else "movie"
+            elif self._clean_text(subject.get("subtype")).lower() in {"tv", "tvshow"}:
+                resolved_type = "tv"
+            else:
+                resolved_type = matched.get("type")
             return {
                 "douban_id": subject_id,
-                "title": display_title or title,
+                "title": display_title,
                 "year": year,
                 "country_codes": country_codes,
                 "genre_names": sorted(genre_names),
-                "type_key": self._douban_type_key(matched.get("type"), item_type),
+                "type_key": self._douban_type_key(resolved_type, item_type),
             }
         return None
+
+    @staticmethod
+    def _clean_douban_title(value: Any) -> str:
+        text = str(value or "")
+        text = re.sub(r"[\u200e\u200f\u202a-\u202e]", "", text)
+        text = re.sub(r"\s*[(（]\d{4}[)）]\s*$", "", text)
+        return text.strip()
 
     def _recognize_via_douban(self, item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """TMDB 识别失败时的兜底：用豆瓣结果构造识别记录（media_source=douban）。"""

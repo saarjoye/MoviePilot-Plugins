@@ -120,6 +120,7 @@ const defaults = {
   tmdb_regions: 'US,JP,KR,GB,CN',
   enable_bangumi: false,
   enable_douban_fallback: true,
+  manual_subscribe_titles: '',
   auto_subscribe_max_per_run: 20,
   auto_subscribe_rules: '[]',
 };
@@ -584,6 +585,24 @@ function buildActionDetails(summary = {}) {
   ]
 }
 
+async function subscribeByTitles() {
+  const titles = splitToList(config.manual_subscribe_titles);
+  if (!titles.length) {
+    setActionNotice('error', '请先填写要补订阅的标题（每行一个）。');
+    return
+  }
+  setActionNotice('info', `正在按标题补订阅 ${titles.length} 个条目，请稍候...`);
+  try {
+    const result = await props.api.get('plugin/UpcomingReleases/subscribe_by_titles');
+    const details = (result?.results || [])
+      .filter(item => item && item.status !== 'existing')
+      .map(item => `${item.title}｜${item.status === 'added' ? '已新增' : item.status === 'not_found' ? '豆瓣未找到' : `失败：${item.message || ''}`}`);
+    setActionNotice(result?.success ? 'success' : 'warning', result?.message || '执行完成。', details);
+  } catch (error) {
+    setActionNotice('error', normalizeApiError(error));
+  }
+}
+
 async function runAutoSubscribeOnce() {
   runLoading.value = true;
   setActionNotice('info', '正在按最近一次已保存的规则执行自动订阅，请稍候...');
@@ -905,6 +924,29 @@ return (_ctx, _cache) => {
           ]),
           _createTextVNode(" Bangumi")
         ])
+      ])
+    ]),
+    _createElementVNode("section", _hoisted_21, [
+      _createElementVNode("div", null, [
+        _createElementVNode("div", { class: "panel-title" }, "按标题补订阅"),
+        _createElementVNode("p", { class: "panel-subtitle" }, "平台未挂“即将上线”、插件抓不到的已上线内容（如独播剧/季播综艺），可在这里补订阅：用豆瓣解析媒体编号，已订阅会自动跳过。")
+      ]),
+      _createElementVNode("div", _hoisted_5, [
+        _createElementVNode("label", { class: "form-field field-span-2" }, [
+          _createElementVNode("span", null, "标题清单（每行一个）"),
+          _withDirectives(_createElementVNode("textarea", {
+            "onUpdate:modelValue": $event => ((config.manual_subscribe_titles) = $event),
+            rows: "4",
+            placeholder: "云初令\n奔跑吧·大湾区篇"
+          }, null, 8, ["onUpdate:modelValue"]), [
+            [_vModelText, config.manual_subscribe_titles]
+          ])
+        ]),
+        _createElementVNode("button", {
+          type: "button",
+          class: "primary-button",
+          onClick: subscribeByTitles
+        }, "按标题补订阅")
       ])
     ]),
     _createElementVNode("section", _hoisted_21, [
