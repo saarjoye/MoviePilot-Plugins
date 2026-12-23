@@ -239,6 +239,53 @@ class DoubanApi:
             page_text=response.text[:2000] if response.text else "",
         )
 
+    def _probe_session_state(self) -> Optional[AuthState]:
+        """探测当前 Cookie 的登录会话是否仍然有效。
+
+        有 ck 不等于已登录：ck 只是豆瓣的 CSRF 类 Cookie，会话由 dbcl2 等决定。
+        有效会话访问 /mine/ 时，豆瓣先 302 到 /people/<uid>/（个人页本身可能被风控 403，
+        但跳转已经发生）；会话过期或没有 Cookie 时直接返回 403 或 200 登录页。
+        用 allow_redirects=False 看跳转，把“被风控”与“会话真的过期”区分开。
+        """
+        try:
+            response = self.session.get(
+                self.MINE_URL,
+                headers={**self.headers, "Host": "www.douban.com"},
+                timeout=15,
+                allow_redirects=False,
+            )
+        except Exception as err:
+            logger.warning(f"检查豆瓣会话状态失败: {self._safe_message(err)}")
+            return None
+
+        status = response.status_code
+        location = str(response.headers.get("location") or "")
+        if 300 <= status < 400 and location:
+            lowered = location.casefold()
+            if "/people/" in lowered and "login" not in lowered:
+                return AuthState.VALID
+            if "passport/login" in lowered or "accounts.douban.com" in lowered:
+                return AuthState.LOGGED_OUT
+            return None
+
+        if status == 403:
+            # 有效会话会被 /mine/ 302 走；直接 403 说明该 Cookie 不被认可（或已过期）
+            return AuthState.LOGGED_OUT
+        if status == 401:
+            return AuthState.LOGGED_OUT
+
+        title = self._response_title(response).casefold()
+        text = (response.text or "")[:2000].casefold()
+        if status == 200 and ("登录豆瓣" in title or "passport/login" in str(response.url or "")):
+            return AuthState.LOGGED_OUT
+        if status == 200 and any(
+                marker in text or marker in title
+                for marker in ("异常请求", "访问被拒绝", "访问受限", "captcha")):
+            return AuthState.RESTRICTED
+        if status == 200 and "我的豆瓣" in (text + title):
+            return AuthState.VALID
+        return None
+
     def check_auth_status(self, allow_login: bool = True) -> AuthCheckResult:
         result = self._check_auth_once()
         if not allow_login:
@@ -248,8 +295,26 @@ class DoubanApi:
         if not can_login:
             return result
 
-        if result.state == AuthState.RESTRICTED:
-            if not self.allow_restricted_login or self.ck:
+        session_expired = False
+        page_blocked = result.state in (AuthState.RESTRICTED, AuthState.UNKNOWN)
+        if page_blocked and self.allow_restricted_login:
+            # /mine/ 被 403 或其它页面挡住时，用跳转探测确认会话是否真的过期（有 ck 也可能是过期会话）
+            probed = self._probe_session_state()
+            if probed == AuthState.VALID:
+                return AuthCheckResult(
+                    state=AuthState.VALID,
+                    message="豆瓣登录状态有效（会话跳转校验通过）",
+                )
+            session_expired = probed == AuthState.LOGGED_OUT
+
+        if page_blocked:
+            if not self.allow_restricted_login or (self.ck and not session_expired):
+                if session_expired:
+                    return AuthCheckResult(
+                        state=AuthState.LOGGED_OUT,
+                        message="豆瓣登录状态已失效（Cookie 会话已过期）",
+                        retryable=True,
+                    )
                 return result
             self.restricted_login_attempted = True
             if not self.login():
@@ -262,10 +327,10 @@ class DoubanApi:
             self.restricted_login_succeeded = True
             verified = self._check_auth_once()
             self.restricted_login_verified = verified.success
-            if self.ck and verified.state == AuthState.RESTRICTED:
+            if self.ck and verified.state in (AuthState.RESTRICTED, AuthState.UNKNOWN):
                 return AuthCheckResult(
                     state=AuthState.VALID,
-                    message="豆瓣账号密码登录成功并获得CK；登录状态复查仍受访问限制，将直接尝试提交",
+                    message="豆瓣账号密码登录成功并获得CK；登录状态复查仍受页面风控影响，将直接尝试提交",
                     login_attempted=True,
                 )
             return AuthCheckResult(
@@ -728,6 +793,27 @@ class DoubanApi:
                 return action_result
             if retry == 0 and self.auto_login and action_result.kind == FailureKind.AUTH and self.login():
                 continue
+            if (
+                    retry == 0
+                    and self.auto_login
+                    and self.username
+                    and self.password
+                    and self.allow_restricted_login
+                    and action_result.kind == FailureKind.RESTRICTED
+                    and not self.restricted_login_attempted
+            ):
+                # 403 也可能是 ck 还在但会话已经过期：用 /mine/ 的跳转确认，过期就重新登录后重试一次
+                if self._probe_session_state() == AuthState.LOGGED_OUT:
+                    self.restricted_login_attempted = True
+                    if self.login() and self.ck:
+                        self.restricted_login_succeeded = True
+                        continue
+                    return DoubanActionResult(
+                        success=False,
+                        kind=FailureKind.RESTRICTED,
+                        message="豆瓣会话已过期，账号密码自动登录未成功；请检查验证码或更新Cookie",
+                        retryable=True,
+                    )
 
             if action_result.kind == FailureKind.NOT_ALLOWED:
                 logger.error(f"douban_id: {subject_id} 未开播或不允许标记")
